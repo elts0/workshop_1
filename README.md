@@ -76,28 +76,15 @@ activities out of an earlier one.
 
 ### Carried-over activities (`CarriedFromPromotionId`)
 
-`EmployeeActivityEntity.CarriedFromPromotionId` is set by two writers in `PromotionActivitiesService`, and
-they mean different things:
+The flag marks two different rows (`PromotionActivitiesService`):
 
-- **Carry-over clone** (`AddCarryOverAsync`). When a promotion closes with more approved points than required,
-  the surplus is copied onto the next promotion as a new, always `Approved` row. Clones are per-promotion
-  accounting artefacts, not activities the employee owns.
-- **Adopted pending activity** (`AdoptOrphanedAsync`, run when a promotion is created). An employee's
-  `SelfReported` activity from a finished promotion moves to the new one, and the flag records where it came
-  from. It is still the employee's own activity. The promotion page shows both kinds as "carried"
-  (`PromotionMapper` maps `IsCarriedOver` from the flag).
+- **Carry-over clone** (`AddCarryOverAsync`): surplus approved points copied onto the next promotion, always
+  `Approved`. An accounting artefact, not the employee's own activity.
+- **Adopted pending activity** (`AdoptOrphanedAsync`): the employee's own `SelfReported` activity moved from a
+  finished promotion to the new one.
 
-What follows:
-
-- Reads that filter `CarriedFromPromotionId == null` (the employee's own list in `EmployeeActivitiesService`,
-  `EmployeeActivityData.FindUserActivity`) hide adopted activities as well as clones.
-- To tell a clone apart, check the status too: a clone is never `SelfReported` or `Planned`. Don't block a
-  write path on the flag alone — that also blocks adopted activities (`RevertApprovalAsync` and
-  `FindUserActivity` currently do).
-- If a write turns an adopted activity back into an editable one, clear the flag.
-- When a leaver's open promotion is soft-deleted, `DeleteAllForPromotionsAsync` deletes every activity on it by
-  `PromotionId`, clones and adopted activities alike. Promotions are never hard-deleted, so the
-  `ON DELETE SET NULL` foreign key on the flag doesn't fire in practice.
+So `CarriedFromPromotionId == null` filters hide both. To single out clones, also check the status (a clone is never
+`SelfReported` or `Planned`), and don't block a write on the flag alone.
 
 ## Prerequisites
 

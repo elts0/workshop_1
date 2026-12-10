@@ -41,10 +41,8 @@ Migrations are applied automatically on startup (`db.Database.MigrateAsync()` in
 seeds reference data via `LeoHrSeeder`. `<TreatWarningsAsErrors>`-style analysis is on
 (`CodeAnalysisTreatWarningsAsErrors`, `EnforceCodeStyleInBuild`) — a warning fails the build.
 
-When the .NET major version goes up, move `Npgsql.EntityFrameworkCore.PostgreSQL`, `EFCore.NamingConventions`
-and `Microsoft.EntityFrameworkCore.Tools` to the matching major in the same change: a C# version ahead of
-EF Core breaks queries at run time with no build warning (C# 14 `array.Contains(x)` was untranslatable on
-EF Core 9 — 500s on Test until IPR-4093). On EF Core 10 arrays in `Contains` are fine; don't convert them to lists.
+Upgrade the EF Core packages to the matching major in the same change as .NET: a C# version ahead of EF Core
+breaks queries at run time with no build warning (IPR-4093).
 
 ### Frontend (`leohr.client/`)
 
@@ -58,14 +56,7 @@ npm test                          # Angular @angular/build:unit-test runner (a f
 
 A husky `pre-commit` hook runs `lint-staged` (prettier + `eslint --fix` on staged files).
 
-### Tests
-
-- `LeoHR.Server.IntegrationTests` — xUnit against a real Postgres. Locally `LeoHrApiFactory` starts a
-  Testcontainers Postgres; when `LEOHR_TEST_CONNECTION_STRING` is set it uses that database instead. CI's
-  `integration-test` job runs on merge requests only, with `postgres:16` as a GitLab service, because the
-  runners can't run Docker (Docker-in-Docker / socket mounting was rejected: it needs a runner admin change
-  and gives every job control of the host). It has no `retry:`, so a flaky test isn't hidden.
-- `e2e/` — Playwright against the deployed Test environment; see `e2e/README.md`.
+E2E tests (Playwright, against the deployed Test environment): see `e2e/README.md`.
 
 ## Big-picture architecture
 
@@ -99,22 +90,14 @@ actions add `[Authorize(Policy = nameof(Policies.Manage))]`.
 
 ### Personal data (GDPR)
 
-Employee records, promotions, activities and onboarding data are personal data.
-
-- Never log personal fields (names, emails) and never put them in error messages. Known exception, don't
-  copy it: `SmtpHttpClient`'s send-failure log includes recipient addresses.
-- Treat logging, exports and new endpoints as sensitive. Only the HR roles that need the data should see it;
-  flag any change that widens who can.
+Employee data is personal data. Never log names or emails or put them in error messages (`SmtpHttpClient`'s
+send-failure log still does — don't copy it). Flag any change that widens who can see employee data.
 
 ### Backend — Vertical Slice Architecture
 
 One folder per feature under `Features/`, one service per feature (methods, not handler classes), thin
 controllers, DTO validation via `DataAnnotations`. Slices never reference each other — see rule 3 below
 and `LeoHR.Server/README.md`.
-
-### Team notes
-
-`memory/` holds short, verified notes on non-obvious decisions and known gaps. Read the ones that touch your change.
 
 ### Frontend structure
 
@@ -177,5 +160,5 @@ LeoHR.Server/
 8. **Comments:** one line for a non-obvious *why*. Never describe UI behaviour.
 9. **HR-editable seed data** goes in raw SQL in a migration's `Up()`, not `HasData` (a later seed change overwrites HR's edits). `HasData` is only for read-only lists.
 10. **API dates are UTC `DateTime`:** every date in a response is a `DateTime` in UTC (ISO 8601 with `Z`); the client converts it to local time for display. Don't return `DateOnly`.
-    - Exception for filters relative to today (Overdue, Due today): the client sends its local date as `today=yyyy-MM-dd`, and the server falls back to `DateOnly.FromDateTime(DateTime.UtcNow)` only when it's missing — server UTC disagrees with the browser-computed status pills between ~00:00 and 03:00 Kyiv time. Example: `OnboardingTaskFilterModel.Today`.
+    - Exception: a filter relative to today (Overdue, Due today) takes the browser's local date as `today=yyyy-MM-dd` and falls back to UTC only when it's missing, or it disagrees with the page between ~00:00 and 03:00 Kyiv time (`OnboardingTaskFilterModel.Today`).
 11. **List endpoints are paged:** take a filter model derived from `BaseFilterModel` (`PageNumber`, `PageSize`) `[FromQuery]` and return `PagedResult<T>` (`Shared/Models/Filter/`). Never return a bare `List<T>`.
