@@ -226,6 +226,24 @@ Promotions slice into the caller. Instead:
 
 All in the same top-level folder, split into subfolders by concern.
 
+### The Employee API client (`Shared/Employees/`)
+
+`EmployeeApiClient.GetAllAsync` returns the whole employee list, and `GetByIdAsync` and `EmployeeLookup` read from
+that same list. Caching sits behind the `EmployeeDataCache` feature flag: **on** in `appsettings.json` (Production),
+**off** in Test and Development, where the list is fetched once per request.
+
+With the flag on:
+
+- The list is cached in `IMemoryCache` under `employee-api:all` for `EmployeeApi:CacheExpirationMinutes` (default 60),
+  and `EmployeeCacheRefresher` refreshes it every half lifetime, so requests don't wait on a cold fetch.
+- A copy under `employee-api:all:stale` is kept 12 hours. If a fetch fails, the stale copy is served with a warning;
+  with no copy, `GetAllAsync` throws. A static semaphore stops concurrent refreshes.
+- So an Employee API outage shorter than about 12 hours doesn't reach users.
+
+`GetByIdAsync` never throws: an unreachable API and an unknown id both return `null`. `OnboardingFlowData` catches a
+directory failure and shows flows without warnings. Calling `GetAllAsync` several times in one request is cheap — don't
+pass an already fetched list through services just to save a call.
+
 ### Example: reading another slice's data
 
 Promotions needs the promotion criteria for a level; the `PromotionCriteria` slice owns them. Promotions reads them
@@ -375,13 +393,24 @@ Supported `eventType` values (also visible in the OpenAPI document):
 
 - `{employeeName}` comes from the Employee API, not from the caller. Every parameter value is HTML-encoded.
 - `strengths` and `improvementAreas` are lists, one item per line (`\n`); LeoHR renders each as a `<ul>`. An empty level shows as `-`.
-- When the HR manager of an `EnglishLevelChanged` employee is missing, has no email, or matches several active employees
-  by name, the email goes to the employee without CC and a warning is logged.
+- Managers are resolved by `HrManagerId` / `ManagerId` from the Employee API, not by name (see `memory/` on manager
+  emails). When the HR manager of an `EnglishLevelChanged` employee has no id, has left, or has no email, the email
+  goes to the employee without CC and a warning is logged.
 - The generic `employee_event` email (parameters `{employeeName}`, `{eventType}`, `{eventDescription}`) fails with `400`
-  when the employee has no HR manager, the HR manager's email isn't found, or the name matches several active employees.
+  when the HR manager can't be resolved that way, because no To recipient is left.
 
 All templates live in `email_templates` and HR can edit them. To add an event type, add a value to `EmployeeEventType` and
 a row to the table above; it uses the generic `employee_event` email unless `NotificationsService` gives it its own.
+
+### The English app (`leo-english-blazor`)
+
+The English app has no email code. It sends the events above and LeoHR sends every English email (decided in IPR-4091):
+
+- It calls LeoHR once, after its own save, with no retry. If LeoHR is down, that email is lost. When a student says an
+  email never came, search the LeoHR log for `Failed to send email` around that time.
+- It sends plain text; LeoHR builds all the HTML. Empty optional values are left out; a cleared level is sent as `"-"`.
+- A new English email is a new `EmployeeEventType` and template here, not code in the English app.
+- Release LeoHR first, then the English app: an event type LeoHR doesn't know yet fails with `400`.
 
 ---
 
@@ -428,9 +457,22 @@ If/when validation becomes too complex for attributes, we'll consider FluentVali
 
 ## 11. Error handling
 
-- Throw domain-meaningful exceptions (`NotFoundException`, `FeatureDisabledException`, etc.).
-- A global exception middleware (in `Shared/`) translates them to proper HTTP responses.
-- Services return plain result types or `bool` for found/not-found flags — controllers decide the HTTP shape.
+Services return FluentResults `Result` / `Result<T>` and don't throw for expected failures. Controllers call
+`.ToActionResult()` (`Shared/Extensions/ResultExtensions.cs`), which picks the status from the first error
+(`Shared/Results/Errors/`):
+
+| Error | Status |
+|---|---|
+| `NotFoundError` | 404 |
+| `ForbiddenError` | 403 |
+| `DuplicateResourceError` | 409, `errorCode: DUPLICATE_RESOURCE` |
+| `ServiceUnavailableError` | 503 |
+| anything else, e.g. `BusinessRuleError` | 400 |
+
+409 is only for duplicates, on every endpoint. IPR-4026 once added a separate `ConflictError` so one duplicate
+returned 409 while others returned 400; IPR-4040 removed it. Don't bring back a separate conflict/in-use error
+class. Rules that only look like duplicates (`OverallActiveSubmittedOnce`, `AlreadyCompletedInLevel`) stay
+`BusinessRuleError` / 400. `DuplicateHandlingTests` pins this.
 
 ---
 
